@@ -10,7 +10,7 @@ Marte curates itch.io pages with game, creator, comment, and tag filtering; back
 
 ### Phobos — itch.io Desktop Companion
 
-Phobos adds configurable library layouts, theme controls, and jam, feed, and devlog tickers. It includes an optional local bridge for pairing and game-install workflows. Bridge requests stay on loopback (`127.0.0.1`). Phobos also exposes optional integration hooks for Deimos; Deimos is distributed separately and is not included in this repository.
+Phobos adds configurable library layouts, theme controls, and jam, feed, and devlog tickers. It includes an optional local bridge for pairing and game-install workflows. Bridge requests stay on loopback (`127.0.0.1`). Phobos also exposes optional integration hooks for other installed scripts.
 
 ## Install the userscripts
 
