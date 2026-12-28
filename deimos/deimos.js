@@ -229,13 +229,12 @@
         }
     };
 
-    const MACHINE_UI_DATA_REVISION = 'ac040e116c1070e073b82f3034feb2ddac37c4084f69174b776c02cf45c9bc25';
-    const MACHINE_UI_DATA_BASE = 'https://raw.githubusercontent.com/00face/beneficial-mimicry/' + MACHINE_UI_DATA_REVISION + '/itch.io/deimos-ui/v1/';
+    const MACHINE_UI_DATA_REVISION = '7c001a5d23cf87d0b08d3e8552b1dddfc0b2b615cbbc9ce587d216a8ae540f98';
+    const MACHINE_UI_DATA_BASE = 'https://raw.githubusercontent.com/00face/beneficial-mimicry/' + MACHINE_UI_DATA_REVISION + '/itch.io/deimos-ui/v2/';
     const MACHINE_UI_SOURCE_SHA256 = '0d2d36b10303b80be56d5e34113fd6943029265fdd0d9c05c573e63043656da8';
     const ORIGINAL_PAGE_LANG = String(document.documentElement?.lang || '');
     let MACHINE_UI_DICTIONARIES = {};
     const MACHINE_UI_SOURCE_INDEX = new Map();
-    let shardCachePruned = false;
     const SITE_UI_TEXT_SELECTOR = 'a,button,label,summary,th,h1,h2,h3,[role="button"],.button';
     const MACHINE_UI_ATTRIBUTE_NAMES = ['aria-label', 'title', 'placeholder'];
     const originalTextMap = new WeakMap();
@@ -346,7 +345,12 @@
         const sourceMessages = dictionaries.en?.messages;
         if (!sourceMessages || typeof sourceMessages !== 'object') throw new Error('English source dictionary is missing');
         const sourceIds = Object.keys(sourceMessages);
-        const dictionary = locale === 'en' ? dictionaries.en : dictionaries[locale] || await fetchMachineUiDictionary(locale + '.json');
+        let dictionary = locale === 'en' ? dictionaries.en : dictionaries[locale];
+        if (!dictionary && locale !== 'en') {
+            try { dictionary = await fetchMachineUiDictionary(locale + '.json'); dictionaries[locale] = dictionary; }
+            catch (error) { console.warn('[Deimos] Complete fixed-copy dictionary unavailable for ' + locale + '; retaining English source labels.', error); }
+        }
+        dictionary ||= dictionaries.en;
         if (!dictionary?.messages || Object.keys(dictionary.messages).length !== sourceIds.length ||
             sourceIds.some(id => typeof dictionary.messages[id] !== 'string' || !dictionary.messages[id].trim())) {
             throw new Error('incomplete interface dictionary for ' + locale);
@@ -355,16 +359,14 @@
             throw new Error('interface dictionary is an English fallback for ' + locale);
         }
         if (locale !== 'en') dictionaries[locale] = dictionary;
-        for (const [id, text] of Object.entries(sourceMessages)) MACHINE_UI_SOURCE_INDEX.set(text, id);
+        if (!MACHINE_UI_SOURCE_INDEX.size) for (const [id, text] of Object.entries(sourceMessages)) MACHINE_UI_SOURCE_INDEX.set(text.trim(), id);
     }
 
     async function fetchMachineUiDictionary(fileName) {
-        if (!shardCachePruned) {
-            shardCachePruned = true;
-            try { await pruneStaleShardCache(); } catch (error) { console.warn('[Deimos] Could not prune stale shard cache', error); }
-        }
         if (!/^(?:source\.en|[a-z]{2,3})\.json$/.test(fileName)) throw new Error('invalid interface dictionary name');
         const expectedTag = fileName === 'source.en.json' ? 'en' : fileName.slice(0, -5);
+        let cacheManaged = false;
+        try { cacheManaged = await pruneStaleShardCache(expectedTag); } catch (error) { console.warn('[Deimos] Shard cache eviction unavailable; loading without persistent shard cache.', error); }
         const response = await gmPublicDataRequest(MACHINE_UI_DATA_BASE + expectedTag + '.manifest.json');
         if (response.status !== 200 || typeof response.responseText !== 'string' || response.responseText.length > 262144) throw new Error('interface manifest is unavailable or too large');
         const manifest = JSON.parse(response.responseText);
@@ -387,7 +389,7 @@
             if (!shard || !/^[a-z]{2,3}\.\d{4}\.json$/.test(shard.file) || !/^[a-f0-9]{64}$/.test(shard.sha256) ||
                 !Number.isSafeInteger(shard.bytes) || shard.bytes < 1 || shard.bytes > 192 * 1024) throw new Error('invalid shard metadata');
             const key = `deimos-shard:${MACHINE_UI_DATA_REVISION}:${expectedTag}:${shard.id}`;
-            let raw = await gmGet(key, null);
+            let raw = cacheManaged ? await gmGet(key, null) : null;
             const verify = async value => {
                 if (typeof value !== 'string' || value.length > 192 * 1024) return false;
                 const bytes = new TextEncoder().encode(value);
@@ -395,7 +397,7 @@
                 return bytes.byteLength === shard.bytes && digest === shard.sha256;
             };
             if (!await verify(raw)) {
-                await gmSet(key, null);
+                if (cacheManaged) await gmSet(key, null);
                 const shardResponse = await gmPublicDataRequest(MACHINE_UI_DATA_BASE + shard.file);
                 if (shardResponse.status !== 200 || !await verify(shardResponse.responseText)) throw new Error('interface shard is unavailable or failed verification');
                 raw = shardResponse.responseText;
@@ -406,7 +408,7 @@
                 if (Object.hasOwn(messages, id) || typeof value !== 'string' || !value.trim()) throw new Error('interface shard contains duplicate or invalid messages');
                 messages[id] = value;
             }
-            await gmSet(key, raw);
+            if (cacheManaged) await gmSet(key, raw);
         }
         if (Object.keys(messages).length !== manifest.expectedMessages) throw new Error('interface shard coverage does not match manifest');
         return {schemaVersion: 2, language: expectedTag, sourceLanguage: 'en', mapping: manifest.mapping,
@@ -435,7 +437,7 @@
         return new Promise((resolve, reject) => {
             const target = new URL(String(url || ''));
             if (target.protocol !== 'https:' || target.hostname !== 'raw.githubusercontent.com' ||
-                !target.pathname.startsWith('/00face/beneficial-mimicry/' + MACHINE_UI_DATA_REVISION + '/itch.io/deimos-ui/v1/')) {
+                !target.pathname.startsWith('/00face/beneficial-mimicry/' + MACHINE_UI_DATA_REVISION + '/itch.io/deimos-ui/v2/')) {
                 reject(new Error('Interface dictionaries are restricted to the pinned public archive'));
                 return;
             }
@@ -589,15 +591,20 @@
         return fallback;
     }
 
-    async function pruneStaleShardCache() {
-        let keys = [];
-        if (typeof GM_listValues === 'function') keys = await GM_listValues();
-        else if (globalThis.GM && typeof GM.listValues === 'function') keys = await GM.listValues();
+    async function pruneStaleShardCache(activeLocale) {
+        const canList = typeof GM_listValues === 'function' || (globalThis.GM && typeof GM.listValues === 'function');
+        const canDelete = typeof GM_deleteValue === 'function' || (globalThis.GM && typeof GM.deleteValue === 'function');
+        if (!canList || !canDelete) return false;
+        const keys = typeof GM_listValues === 'function' ? await GM_listValues() : await GM.listValues();
         for (const key of keys) {
-            if (!String(key).startsWith('deimos-shard:') || String(key).startsWith(`deimos-shard:${MACHINE_UI_DATA_REVISION}:`)) continue;
-            if (typeof GM_deleteValue === 'function') await GM_deleteValue(key);
-            else if (globalThis.GM && typeof GM.deleteValue === 'function') await GM.deleteValue(key);
+            const match = String(key).match(/^deimos-shard:([^:]+):([^:]+):/);
+            if (!match) continue;
+            if (match[1] !== MACHINE_UI_DATA_REVISION || (match[2] !== 'en' && match[2] !== activeLocale)) {
+                if (typeof GM_deleteValue === 'function') await GM_deleteValue(key);
+                else await GM.deleteValue(key);
+            }
         }
+        return true;
     }
 
     async function gmSet(key, value) {
@@ -612,23 +619,24 @@
                 reject(new Error('Translation requests are restricted to the local loopback bridge'));
                 return;
             }
+            const validateResponse = res => {
+                if (res?.finalUrl) {
+                    const finalUrl = new URL(res.finalUrl);
+                    if (finalUrl.origin !== target.origin || finalUrl.pathname !== target.pathname) throw new Error('Loopback request redirected outside the configured endpoint');
+                }
+                return res;
+            };
             const opts = {
                 ...details,
                 redirect: 'error',
                 onload: res => {
-                    try {
-                        if (res.finalUrl) {
-                            const finalUrl = new URL(res.finalUrl);
-                            if (finalUrl.origin !== target.origin || finalUrl.pathname !== target.pathname) throw new Error('Loopback request redirected outside the configured endpoint');
-                        }
-                        resolve(res);
-                    } catch (error) { reject(error); }
+                    try { resolve(validateResponse(res)); } catch (error) { reject(error); }
                 },
                 onerror: err => reject(err || new Error('Loopback translation failed')),
                 ontimeout: () => reject(new Error('Loopback translation timed out'))
             };
             if (typeof GM_xmlhttpRequest === 'function') GM_xmlhttpRequest(opts);
-            else if (globalThis.GM && typeof GM.xmlHttpRequest === 'function') GM.xmlHttpRequest(opts).then(resolve, reject);
+            else if (globalThis.GM && typeof GM.xmlHttpRequest === 'function') GM.xmlHttpRequest(opts).then(res => { try { resolve(validateResponse(res)); } catch (error) { reject(error); } }, reject);
             else reject(new Error('GM_xmlhttpRequest unavailable'));
         });
     }
@@ -646,7 +654,7 @@
         const src = raw && typeof raw === 'object' ? raw : {};
         const locale = String(src.targetLang || src.locale || 'en').slice(0, 12);
         const targetLang = locale;
-        const direction = 'auto';
+        const direction = VALID_DIRECTIONS.has(src.direction) ? src.direction : 'auto';
         const provider = VALID_PROVIDERS.has(src.provider) ? src.provider : DEFAULT_PREFS.provider;
         const endpoint = isLoopbackEndpoint(src.endpoint) ? String(src.endpoint) : DEFAULT_PREFS.endpoint;
         return {
@@ -756,7 +764,7 @@
             restoreBundledInterface();
             targetCapabilitySupported = null;
             targetCapabilityCode = null;
-            prefs = sanitizePrefs({...prefs, locale: targetLang, targetLang, direction: 'auto', engineEnabled: true, provider: 'auto', autoTranslatePages: true});
+            prefs = sanitizePrefs({...prefs, locale: targetLang, targetLang});
             await gmSet(PREFS_KEY, JSON.stringify(prefs));
             applyScriptDirection();
             localizeCompanionLabels();
@@ -806,7 +814,7 @@
             endpoint.search = '';
             const response = await gmRequest({method: 'GET', url: endpoint.href, timeout: 5000, anonymous: true});
             if (response.status < 200 || response.status >= 300) throw new Error('HTTP ' + String(response.status || 'error'));
-            if (typeof response.responseText !== 'string' || response.responseText.length > 16000) throw new Error('response exceeded 16 KB');
+            if (typeof response.responseText !== 'string' || response.responseText.length > 256 * 1024) throw new Error('response exceeded 256 KB');
             const languages = JSON.parse(response.responseText || 'null');
             if (!Array.isArray(languages)) throw new Error('unexpected language-list format');
             const aliases = targetAliases(targetLang);
@@ -905,36 +913,48 @@
         return '';
     }
 
-    async function translateViaProvider(provider, text, source, target) {
+    async function translateViaProvider(provider, text, source, target, translatorPool) {
         if (provider === 'loopback') return translateViaLoopback(text, 'libretranslate');
         if (provider === 'msedge') return prefs.engineEnabled ? translateViaLoopback(text, 'msedge') : null;
         if (provider === 'browser') {
             if (typeof Translator === 'undefined' || typeof Translator.create !== 'function') throw Object.assign(new Error('Browser Translation API unavailable'), {translationFailure: 'unavailable'});
             if (!source) throw Object.assign(new Error('Source language unavailable'), {translationFailure: 'unsupported'});
             const options = {sourceLanguage: source, targetLanguage: target};
-            const availability = await Translator.availability(options);
-            if (!['available', 'downloadable', 'downloading'].includes(availability)) {
-                throw Object.assign(new Error('Browser Translation language pair unsupported'), {translationFailure: 'unsupported'});
+            const key = `${source}|${target}`;
+            let translatorPromise = translatorPool.get(key);
+            if (!translatorPromise) {
+                translatorPromise = (async () => {
+                    const availability = await Translator.availability(options);
+                    if (!['available', 'downloadable', 'downloading'].includes(availability)) {
+                        throw Object.assign(new Error('Browser Translation language pair unsupported'), {translationFailure: 'unsupported'});
+                    }
+                    return Translator.create(options);
+                })();
+                translatorPool.set(key, translatorPromise);
             }
-            const translator = await Translator.create(options);
-            try { return await translator.translate(text); } finally { await translator.destroy?.(); }
+            const translator = await translatorPromise;
+            return await translator.translate(text);
         }
         return null;
     }
 
-    async function translateWithFallback(text, source, usage, outcomes) {
+    async function translateWithFallback(text, source, usage, outcomes, translatorPool) {
         const target = LANGUAGE_BY_TAG.get(prefs.targetLang.toLowerCase())?.engineCode || prefs.targetLang;
         const sourceCode = source ? (LANGUAGE_BY_TAG.get(source)?.engineCode || source) : '';
         const order = prefs.provider === 'auto' ? AUTO_PROVIDER_ORDER : ['loopback'];
         for (const provider of order) {
             outcomes.attempts++;
             if (prefs.disabledProviders.includes(provider)) { outcomes.failures.unavailable++; continue; }
+            const cooldownKey = `${provider}|${sourceCode || 'auto'}|${target}`;
+            const cooldownUntil = providerCooldowns.get(cooldownKey) || 0;
+            if (cooldownUntil > Date.now()) { outcomes.failures.unavailable++; continue; }
+            if (cooldownUntil) providerCooldowns.delete(cooldownKey);
             if ((provider === 'loopback' || provider === 'msedge') && (!prefs.engineEnabled || !isLoopbackEndpoint(prefs.endpoint))) {
                 outcomes.failures.unavailable++;
                 continue;
             }
             try {
-                const result = await translateViaProvider(provider, text, sourceCode, target);
+                const result = await translateViaProvider(provider, text, sourceCode, target, translatorPool);
                 if (result) { usage.set(provider, (usage.get(provider) || 0) + 1); return result; }
                 if (provider === 'browser' && typeof Translator === 'undefined') outcomes.failures.unavailable++;
                 else if (provider === 'browser' && !sourceCode) outcomes.failures.unsupported++;
@@ -965,6 +985,7 @@
         const fixedCopy = localizeSiteInterface(root);
         const notice = machineTranslationNotice(prefs.targetLang);
         const providerUsage = new Map();
+        const translatorPool = new Map();
         const outcomes = {attempts: 0, failures: {unavailable: 0, unsupported: 0, exception: 0, empty: 0}};
         const summarize = (eligible, count, sourceLanguage = ORIGINAL_PAGE_LANG || 'auto') => {
             const remaining = Math.max(0, eligible.length - count);
@@ -1032,13 +1053,14 @@
                     let translated = null;
                     try {
                         translated = prefs.provider === 'auto'
-                            ? await translateWithFallback(text, sourceLanguage, providerUsage, outcomes)
+                            ? await translateWithFallback(text, sourceLanguage, providerUsage, outcomes, translatorPool)
                             : await (async () => {
                             outcomes.attempts++;
                             try {
                                 const result = await translateViaLoopback(text);
                                 if (!prefs.engineEnabled || !isLoopbackEndpoint(prefs.endpoint)) outcomes.failures.unavailable++;
                                 else if (!result) outcomes.failures.empty++;
+                                else providerUsage.set('loopback', (providerUsage.get('loopback') || 0) + 1);
                                 return result;
                             } catch (error) { outcomes.failures[error?.translationFailure || 'exception']++; return null; }
                         })();
@@ -1059,6 +1081,7 @@
             summarize(eligible, count, sourceLanguage || ORIGINAL_PAGE_LANG || 'auto');
         }
         } finally {
+            await Promise.allSettled([...translatorPool.values()].map(async translatorPromise => (await translatorPromise).destroy?.()));
             translationActive = false;
         }
         };
