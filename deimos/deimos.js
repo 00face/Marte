@@ -916,6 +916,14 @@
         return '';
     }
 
+    function recordProviderUsage(usage, provider) {
+        usage.set(provider, (usage.get(provider) || 0) + 1);
+    }
+
+    function summarizeProviderUsage(usage) {
+        return [...usage].map(([provider, count]) => `${provider} (${count})`).join(', ');
+    }
+
     async function translateViaProvider(provider, text, source, target, translatorPool) {
         if (provider === 'loopback') return translateViaLoopback(text, 'libretranslate');
         if (provider === 'msedge') return prefs.engineEnabled ? translateViaLoopback(text, 'msedge') : null;
@@ -958,7 +966,7 @@
             }
             try {
                 const result = await translateViaProvider(provider, text, sourceCode, target, translatorPool);
-                if (result) { usage.set(provider, (usage.get(provider) || 0) + 1); return result; }
+                if (result) { recordProviderUsage(usage, provider); return result; }
                 if (provider === 'browser' && typeof Translator === 'undefined') outcomes.failures.unavailable++;
                 else if (provider === 'browser' && !sourceCode) outcomes.failures.unsupported++;
                 else outcomes.failures.empty++;
@@ -1001,7 +1009,7 @@
                 untranslatedSamples: eligible.filter(node => !liveTranslatedNodes.has(node) && node.isConnected)
                     .slice(0, 5).map(node => String(originalTextMap.get(node) || node.nodeValue || '').trim())
             });
-            const providers = [...providerUsage].map(([provider, used]) => `${provider} (${used})`).join(', ');
+            const providers = summarizeProviderUsage(providerUsage);
             setTranslationStatus([notice, `Translated ${count} live blocks; ${remaining} remaining${providers ? ' via ' + providers : ''}. Main failure: ${reason}.`].filter(Boolean).join(' '));
         };
         if (forceTranslate && root === document.body && liveTranslatedNodes.size) restoreLivePageTranslations();
@@ -1063,7 +1071,7 @@
                                 const result = await translateViaLoopback(text);
                                 if (!prefs.engineEnabled || !isLoopbackEndpoint(prefs.endpoint)) outcomes.failures.unavailable++;
                                 else if (!result) outcomes.failures.empty++;
-                                else providerUsage.set(prefs.provider, (providerUsage.get(prefs.provider) || 0) + 1);
+                                else recordProviderUsage(providerUsage, prefs.provider);
                                 return result;
                             } catch (error) { outcomes.failures[error?.translationFailure || 'exception']++; return null; }
                         })();
