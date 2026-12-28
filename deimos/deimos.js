@@ -355,11 +355,14 @@
             sourceIds.some(id => typeof dictionary.messages[id] !== 'string' || !dictionary.messages[id].trim())) {
             throw new Error('incomplete interface dictionary for ' + locale);
         }
+        if (!MACHINE_UI_SOURCE_INDEX.size) {
+            for (const [id, text] of Object.entries(sourceMessages)) MACHINE_UI_SOURCE_INDEX.set(text.trim(), id);
+        }
+        if (locale !== 'en' && dictionary === dictionaries.en) return;
         if (locale !== 'en' && sourceIds.every(id => dictionary.messages[id] === sourceMessages[id])) {
             throw new Error('interface dictionary is an English fallback for ' + locale);
         }
         if (locale !== 'en') dictionaries[locale] = dictionary;
-        if (!MACHINE_UI_SOURCE_INDEX.size) for (const [id, text] of Object.entries(sourceMessages)) MACHINE_UI_SOURCE_INDEX.set(text.trim(), id);
     }
 
     async function fetchMachineUiDictionary(fileName) {
@@ -1060,7 +1063,7 @@
                                 const result = await translateViaLoopback(text);
                                 if (!prefs.engineEnabled || !isLoopbackEndpoint(prefs.endpoint)) outcomes.failures.unavailable++;
                                 else if (!result) outcomes.failures.empty++;
-                                else providerUsage.set('loopback', (providerUsage.get('loopback') || 0) + 1);
+                                else providerUsage.set(prefs.provider, (providerUsage.get(prefs.provider) || 0) + 1);
                                 return result;
                             } catch (error) { outcomes.failures[error?.translationFailure || 'exception']++; return null; }
                         })();
