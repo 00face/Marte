@@ -2,7 +2,9 @@
 // ==UserScript==
 // @name         🛰️ Deimos - Phobos Translation & Localization Companion
 // @namespace    https://itch.io/
-// @version      0.2.2
+// @version      0.2.3
+// @downloadURL  https://raw.githubusercontent.com/00face/Marte/main/deimos/deimos.js
+// @updateURL    https://raw.githubusercontent.com/00face/Marte/main/deimos/deimos.js
 // @author       Armando Cornaglia
 // @license      MIT
 // @icon         https://itch.io/favicon.ico
@@ -53,7 +55,7 @@
     const LANGUAGE_CATALOG_SOURCE = 'Wikidata structured data (CC0), snapshot 2026-12-18';
     const RTL_SCRIPTS = new Set(['Adlm', 'Arab', 'Hebr', 'Mand', 'Nkoo', 'Rohg', 'Samr', 'Syrc', 'Thaa']);
     const LANGUAGE_CATALOG = [
-        {"tag":"zh","name":"Chinese","engineCode":"zh","script":"Hans","iso6393":"zho","speakerCount":1299877520,"countedAs":"unspecified","estimateDate":null,"wikidataId":"Q7850","fixedCopyMapping":"unsupported","translationPath":[],"fallbackLanguage":null},
+        {"tag":"zh","name":"Chinese","engineCode":"zh","script":"Hans","iso6393":"zho","speakerCount":1299877520,"countedAs":"unspecified","estimateDate":null,"wikidataId":"Q7850","fixedCopyMapping":"direct","translationPath":["en-zh"],"fallbackLanguage":null},
         {"tag":"cmn","name":"Mandarin","engineCode":"zh","script":"Hans","iso6393":"cmn","speakerCount":918000000,"countedAs":"first language","estimateDate":"2019-01-01T00:00:00Z","wikidataId":"Q9192","fixedCopyMapping":"unsupported","translationPath":[],"fallbackLanguage":null},
         {"tag":"es","name":"Spanish","engineCode":"es","script":"Latn","iso6393":"spa","speakerCount":485000000,"countedAs":"first language","estimateDate":"2023-01-01T00:00:00Z","wikidataId":"Q1321","fixedCopyMapping":"direct","translationPath":["eng-spa"],"fallbackLanguage":null},
         {"tag":"en","name":"English","engineCode":"en","script":"Latn","iso6393":"eng","speakerCount":379007140,"countedAs":"first language","estimateDate":"2019-01-01T00:00:00Z","wikidataId":"Q1860","fixedCopyMapping":"source","translationPath":[],"fallbackLanguage":null},
@@ -229,7 +231,7 @@
         }
     };
 
-    const MACHINE_UI_DATA_REVISION = '7c001a5d23cf87d0b08d3e8552b1dddfc0b2b615cbbc9ce587d216a8ae540f98';
+    const MACHINE_UI_DATA_REVISION = '648d83ebc2354434cb9c2250c1eb79eedb21f103b4307cd8eac8161337569ec1';
     const MACHINE_UI_DATA_BASE = 'https://raw.githubusercontent.com/00face/beneficial-mimicry/' + MACHINE_UI_DATA_REVISION + '/itch.io/deimos-ui/v2/';
     const MACHINE_UI_SOURCE_SHA256 = '0d2d36b10303b80be56d5e34113fd6943029265fdd0d9c05c573e63043656da8';
     const ORIGINAL_PAGE_LANG = String(document.documentElement?.lang || '');
@@ -323,6 +325,9 @@
         const entry = machineDictionaryFor(locale);
         const language = LANGUAGE_BY_TAG.get(String(locale || 'en').toLowerCase().split('-')[0]);
         const name = language?.name || locale;
+        if (entry?.provenance?.generator === 'Codex' || entry?.provenance?.generator === 'route-mixed') {
+            return 'Fixed interface labels for ' + name + ' use a first translation from documented mixed routes; complete native-speaker review is pending.';
+        }
         if (entry?.mapping === 'unsupported') {
             if (entry.provenance?.generator === 'Codex') {
                 return 'Fixed interface labels for ' + name + ' use a Codex-generated draft; no quality-approved Apertium path is available.';
@@ -373,7 +378,7 @@
         const response = await gmPublicDataRequest(MACHINE_UI_DATA_BASE + expectedTag + '.manifest.json');
         if (response.status !== 200 || typeof response.responseText !== 'string' || response.responseText.length > 262144) throw new Error('interface manifest is unavailable or too large');
         const manifest = JSON.parse(response.responseText);
-        if (manifest?.schemaVersion !== 1 || manifest.language !== expectedTag || manifest.sourceSha256 !== MACHINE_UI_SOURCE_SHA256 ||
+        if (![1, 2].includes(manifest?.schemaVersion) || manifest.language !== expectedTag || manifest.sourceSha256 !== MACHINE_UI_SOURCE_SHA256 ||
             manifest.complete !== true || !Array.isArray(manifest.shards) || !manifest.shards.length ||
             !Number.isSafeInteger(manifest.expectedMessages) || manifest.coveredMessages !== manifest.expectedMessages) {
             throw new Error('interface manifest is invalid or incomplete for ' + expectedTag);
@@ -384,11 +389,18 @@
             JSON.stringify(manifest.translationPath) !== JSON.stringify(language.translationPath))) {
             throw new Error('interface dictionary mapping does not match the language catalog');
         }
-        if (expectedTag !== 'en' && !hasTranslationProvenance(manifest.provenance)) {
+        const provenance = manifest.schemaVersion === 2 ? manifest.provenanceSummary : manifest.provenance;
+        if (manifest.schemaVersion === 2 && (!manifest.provenanceSidecar ||
+            manifest.provenanceSidecar.file !== expectedTag + '.provenance.json' ||
+            !Number.isSafeInteger(manifest.provenanceSidecar.bytes) || manifest.provenanceSidecar.bytes < 1 ||
+            !/^[a-f0-9]{64}$/.test(manifest.provenanceSidecar.sha256))) {
+            throw new Error('interface provenance sidecar metadata is invalid');
+        }
+        if (expectedTag !== 'en' && !hasTranslationProvenance(provenance)) {
             throw new Error('interface dictionary translation provenance is incomplete for ' + expectedTag);
         }
         const messages = {};
-        for (const shard of manifest.shards) {
+        const loadShard = async shard => {
             if (!shard || !/^[a-z]{2,3}\.\d{4}\.json$/.test(shard.file) || !/^[a-f0-9]{64}$/.test(shard.sha256) ||
                 !Number.isSafeInteger(shard.bytes) || shard.bytes < 1 || shard.bytes > 192 * 1024) throw new Error('invalid shard metadata');
             const key = `deimos-shard:${MACHINE_UI_DATA_REVISION}:${expectedTag}:${shard.id}`;
@@ -407,18 +419,35 @@
             }
             const shardMessages = JSON.parse(raw);
             if (!shardMessages || Array.isArray(shardMessages) || typeof shardMessages !== 'object') throw new Error('interface shard messages are invalid');
-            for (const [id, value] of Object.entries(shardMessages)) {
-                if (Object.hasOwn(messages, id) || typeof value !== 'string' || !value.trim()) throw new Error('interface shard contains duplicate or invalid messages');
-                messages[id] = value;
-            }
             if (cacheManaged) await gmSet(key, raw);
+            return shardMessages;
+        };
+        const loaded = new Array(manifest.shards.length);
+        let nextShard = 0;
+        const workers = Array.from({length: Math.min(4, manifest.shards.length)}, async () => {
+            while (true) {
+                const index = nextShard++;
+                if (index >= manifest.shards.length) return;
+                loaded[index] = await loadShard(manifest.shards[index]);
+            }
+        });
+        await Promise.all(workers);
+        for (const shardMessages of loaded) for (const [id, value] of Object.entries(shardMessages)) {
+            if (Object.hasOwn(messages, id) || typeof value !== 'string' || !value.trim()) throw new Error('interface shard contains duplicate or invalid messages');
+            messages[id] = value;
         }
         if (Object.keys(messages).length !== manifest.expectedMessages) throw new Error('interface shard coverage does not match manifest');
         return {schemaVersion: 2, language: expectedTag, sourceLanguage: 'en', mapping: manifest.mapping,
-            fallbackLanguage: manifest.fallbackLanguage, translationPath: manifest.translationPath, provenance: manifest.provenance, messages};
+            fallbackLanguage: manifest.fallbackLanguage, translationPath: manifest.translationPath, provenance, messages};
     }
 
     function hasTranslationProvenance(provenance) {
+        if (provenance?.generator === 'route-mixed') {
+            return Array.isArray(provenance.route) && provenance.route.length > 0 &&
+                /^[a-f0-9]{64}$/.test(String(provenance.sourceSha256 || '')) &&
+                provenance.review && provenance.review.status && provenance.review.disposition &&
+                typeof provenance.review.nativeSpeakerReview === 'boolean';
+        }
         if (provenance?.generator === 'Codex') {
             return !provenance.engine && !provenance.packages && !provenance.translationLicense &&
                 Array.isArray(provenance.route) &&
