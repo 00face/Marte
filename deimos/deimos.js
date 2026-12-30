@@ -2,7 +2,7 @@
 // ==UserScript==
 // @name         🛰️ Deimos - Phobos Translation & Localization Companion
 // @namespace    https://itch.io/
-// @version      0.2.4
+// @version      0.2.5
 // @downloadURL  https://raw.githubusercontent.com/00face/Marte/main/deimos/deimos.js
 // @updateURL    https://raw.githubusercontent.com/00face/Marte/main/deimos/deimos.js
 // @author       Armando Cornaglia
@@ -259,6 +259,7 @@
     let targetCapabilitySupported = null;
     let targetCapabilityCode = null;
     let machineUiLoadError = '';
+    let machineUiLoadPending = false;
 
     function logDeimos(message) {
         if (typeof console === 'object' && console && typeof console.info === 'function') {
@@ -353,7 +354,10 @@
         let dictionary = locale === 'en' ? dictionaries.en : dictionaries[locale];
         if (!dictionary && locale !== 'en') {
             try { dictionary = await fetchMachineUiDictionary(locale + '.json'); dictionaries[locale] = dictionary; }
-            catch (error) { console.warn('[Deimos] Complete fixed-copy dictionary unavailable for ' + locale + '; retaining English source labels.', error); }
+            catch (error) {
+                if (LANGUAGE_BY_TAG.get(locale)?.fixedCopyMapping === 'direct') throw error;
+                console.warn('[Deimos] Complete fixed-copy dictionary unavailable for ' + locale + '; retaining English source labels.', error);
+            }
         }
         dictionary ||= dictionaries.en;
         if (!dictionary?.messages || Object.keys(dictionary.messages).length !== sourceIds.length ||
@@ -797,17 +801,23 @@
             targetCapabilitySupported = null;
             targetCapabilityCode = null;
             prefs = sanitizePrefs({...prefs, locale: targetLang, targetLang});
-            await gmSet(PREFS_KEY, JSON.stringify(prefs));
-            applyScriptDirection();
-            localizeCompanionLabels();
             machineUiLoadError = '';
-            headerTranslationStatus.textContent = 'Loading fixed interface labels…';
+            machineUiLoadPending = true;
+            headerTargetSelect.disabled = true;
+            headerTranslationStatus.textContent = 'Downloading and verifying fixed interface labels…';
             try {
+                await gmSet(PREFS_KEY, JSON.stringify(prefs));
+                applyScriptDirection();
+                localizeCompanionLabels();
                 await loadMachineUiDictionaries();
             } catch (error) {
                 machineUiLoadError = 'Fixed interface labels could not be loaded: ' + String(error && error.message || 'archive request failed') + '.';
                 logDeimos(machineUiLoadError);
+            } finally {
+                machineUiLoadPending = false;
+                headerTargetSelect.disabled = false;
             }
+            localizeCompanionLabels();
             localizeSiteInterface(document.body);
             const notice = machineTranslationNotice(targetLang);
             const targetCode = LANGUAGE_BY_TAG.get(targetLang.toLowerCase())?.engineCode || targetLang;
@@ -1023,6 +1033,13 @@
         translationActive = true;
         const translatorPool = new Map();
         try {
+        const targetLocale = String(prefs.targetLang || 'en').toLowerCase().split('-')[0];
+        const targetLanguage = LANGUAGE_BY_TAG.get(targetLocale);
+        const needsDirectDictionary = targetLanguage?.fixedCopyMapping === 'direct' && !MACHINE_UI_DICTIONARIES[targetLocale];
+        if (machineUiLoadPending || (needsDirectDictionary && machineUiLoadError)) {
+            if (root === document.body) setTranslationStatus(machineUiLoadError || 'Downloading and verifying fixed interface labels…');
+            return;
+        }
         if ((liveTranslatedNodes.size || bundledTranslatedNodes.size) && root === document.body && !forceTranslate) {
             const strings = bundleFor(prefs.targetLang);
             restoreLivePageTranslations();
