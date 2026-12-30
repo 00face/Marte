@@ -2,7 +2,7 @@
 // ==UserScript==
 // @name         🛰️ Deimos - Phobos Translation & Localization Companion
 // @namespace    https://itch.io/
-// @version      0.2.3
+// @version      0.2.4
 // @downloadURL  https://raw.githubusercontent.com/00face/Marte/main/deimos/deimos.js
 // @updateURL    https://raw.githubusercontent.com/00face/Marte/main/deimos/deimos.js
 // @author       Armando Cornaglia
@@ -553,7 +553,7 @@
 
     function restoreLivePageTranslations() {
         restoreTrackedTextNodes(liveTranslatedNodes);
-        isTranslated = liveTranslatedNodes.size > 0;
+        isTranslated = bundledTranslatedNodes.size > 0;
     }
 
     function restoreAllPageTranslations() {
@@ -613,7 +613,7 @@
             const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
             while (walker.nextNode()) applyToNode(walker.currentNode);
         }
-        isTranslated = liveTranslatedNodes.size > 0;
+        isTranslated = liveTranslatedNodes.size > 0 || bundledTranslatedNodes.size > 0;
         return {count, mapping: entry.mapping};
     }
 
@@ -1021,11 +1021,19 @@
         const run = async () => {
         const generation = translationGeneration;
         translationActive = true;
+        const translatorPool = new Map();
         try {
+        if ((liveTranslatedNodes.size || bundledTranslatedNodes.size) && root === document.body && !forceTranslate) {
+            const strings = bundleFor(prefs.targetLang);
+            restoreLivePageTranslations();
+            restoreBundledInterface();
+            setTranslationStatus('Restored original page text (' + strings.restoreOriginal + ').');
+            return;
+        }
+        if (forceTranslate && root === document.body && liveTranslatedNodes.size) restoreLivePageTranslations();
         const fixedCopy = localizeSiteInterface(root);
         const notice = machineTranslationNotice(prefs.targetLang);
         const providerUsage = new Map();
-        const translatorPool = new Map();
         const outcomes = {attempts: 0, failures: {unavailable: 0, unsupported: 0, exception: 0, empty: 0}};
         const summarize = (eligible, count, sourceLanguage = ORIGINAL_PAGE_LANG || 'auto') => {
             const remaining = Math.max(0, eligible.length - count);
@@ -1041,14 +1049,6 @@
             const providers = summarizeProviderUsage(providerUsage);
             setTranslationStatus([notice, `Translated ${count} live blocks; ${remaining} remaining${providers ? ' via ' + providers : ''}. Main failure: ${reason}.`].filter(Boolean).join(' '));
         };
-        if (forceTranslate && root === document.body && liveTranslatedNodes.size) restoreLivePageTranslations();
-        if (liveTranslatedNodes.size && root === document.body && !forceTranslate) {
-            const strings = bundleFor(prefs.targetLang);
-            restoreLivePageTranslations();
-            summarize([], 0);
-            setTranslationStatus('Restored original page text (' + strings.restoreOriginal + ').');
-            return;
-        }
         const targetCode = LANGUAGE_BY_TAG.get(prefs.targetLang.toLowerCase())?.engineCode || prefs.targetLang;
         const pageBase = ORIGINAL_PAGE_LANG.toLowerCase().split('-')[0];
         const pageCode = LANGUAGE_BY_TAG.get(pageBase)?.engineCode || pageBase;
@@ -1059,6 +1059,14 @@
         const targets = getPageTextTargets(root);
         if (!targets.length) {
             if (root === document.body) summarize([], 0);
+            return;
+        }
+        const fixedDictionary = machineDictionaryFor(prefs.targetLang);
+        if (fixedDictionary?.mapping === 'direct' && fixedDictionary.provenance?.generator === 'route-mixed') {
+            if (root === document.body) {
+                const remaining = getPageTextTargets(root).length;
+                setTranslationStatus([notice, `Applied ${fixedCopy.count} exact matches from the Chinese dictionary; ${remaining} page strings were not in the corpus and remain unchanged.`].filter(Boolean).join(' '));
+            }
             return;
         }
         if (!prefs.engineEnabled && prefs.provider !== 'auto') {
@@ -1339,7 +1347,7 @@
             pageObserver.observe(document.body, {childList: true, characterData: true, subtree: true});
         };
         watchPage();
-        if (prefs.autoTranslatePages && (prefs.engineEnabled || prefs.provider === 'auto')) setTimeout(() => translatePageBlocks(), 120);
+        if (prefs.autoTranslatePages && (prefs.engineEnabled || prefs.provider === 'auto')) setTimeout(() => translatePageBlocks(document.body, false, true), 120);
         document.addEventListener('phobos:dom-enhanced', watchPage);
         window.addEventListener('popstate', watchPage);
         window.addEventListener('hashchange', watchPage);
