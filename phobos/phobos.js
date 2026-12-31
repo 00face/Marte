@@ -2,7 +2,7 @@
 // ==UserScript==
 // @name         🌘 Phobos - itch.io Desktop Companion
 // @namespace    https://itch.io/
-// @version      0.3.7
+// @version      0.3.8
 // @downloadURL  https://raw.githubusercontent.com/00face/Marte/main/phobos/phobos.js
 // @updateURL    https://raw.githubusercontent.com/00face/Marte/main/phobos/phobos.js
 // @author       Armando Cornaglia
@@ -30,7 +30,7 @@
 const USERSCRIPT_SOURCE = `// ==UserScript==
 // @name         🌘 Phobos - itch.io Desktop Companion
 // @namespace    https://itch.io/
-// @version      0.3.7
+// @version      0.3.8
 // @downloadURL  https://raw.githubusercontent.com/00face/Marte/main/phobos/phobos.js
 // @updateURL    https://raw.githubusercontent.com/00face/Marte/main/phobos/phobos.js
 // @author       Armando Cornaglia
@@ -1403,19 +1403,34 @@ const USERSCRIPT_SOURCE = `// ==UserScript==
         let speed = 0;
         let offset = 0;
         let lastTime = 0;
+        let frameHandle = 0;
+        let inViewport = typeof IntersectionObserver !== 'function';
         const measure = () => {
             const rect = track.firstElementChild?.firstElementChild?.getBoundingClientRect();
             track._phobosLoopWidth = currentPrefs.writingMode.startsWith('vertical-') ? (rect?.height || 0) : (rect?.width || 0);
+            const trackRect = track.getBoundingClientRect();
+            track._phobosTrackLength = currentPrefs.writingMode.startsWith('vertical-') ? trackRect.height : trackRect.width;
             if (track._phobosLoopWidth) offset %= track._phobosLoopWidth;
+            track._phobosWakeTicker?.();
         };
         track._phobosMeasureTicker = measure;
-        measure();
         if (typeof ResizeObserver === 'function' && track.firstElementChild) {
             track._phobosTickerResizeObserver = new ResizeObserver(measure);
             track._phobosTickerResizeObserver.observe(track.firstElementChild.firstElementChild || track.firstElementChild);
             track._phobosTickerResizeObserver.observe(track);
         }
-        const setHover = value => { hovering = value; };
+        const isPaused = () => {
+            const isJams = track.closest('#phobos-top-jams-rss');
+            const visible = isJams ? currentPrefs.showJamTicker : currentPrefs.showFeedTicker;
+            return !visible || currentPrefs.tickerPaused || document.hidden || track.closest('[hidden]') || reducedMotion?.matches || !inViewport;
+        };
+        const wake = () => {
+            if (frameHandle || !track.isConnected || isPaused()) return;
+            if ((track._phobosLoopWidth || 0) <= (track._phobosTrackLength || 0)) return;
+            frameHandle = requestFrame(step);
+        };
+        track._phobosWakeTicker = wake;
+        const setHover = value => { hovering = value; wake(); };
         track.addEventListener('pointerenter', () => setHover(true));
         track.addEventListener('pointerleave', () => setHover(false));
         track.addEventListener('focusin', () => setHover(true));
@@ -1426,30 +1441,38 @@ const USERSCRIPT_SOURCE = `// ==UserScript==
             ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
         const requestFrame = window.requestAnimationFrame || (callback => window.setTimeout(() => callback(Date.now()), 16));
         const step = time => {
-            if (!track.isConnected) return;
+            frameHandle = 0;
+            if (!track.isConnected || isPaused()) { speed = 0; return; }
             const delta = lastTime ? Math.min(100, time - lastTime) : 0;
             lastTime = time;
-            const isJams = track.closest('#phobos-top-jams-rss');
-            const visible = isJams ? currentPrefs.showJamTicker : currentPrefs.showFeedTicker;
-            const paused = !visible || currentPrefs.tickerPaused || document.hidden || track.closest('[hidden]') || reducedMotion?.matches;
-            const target = paused ? 0 : hovering ? 8 : 44;
-            speed = paused ? 0 : speed + (target - speed) * Math.min(1, delta / 500);
+            const target = hovering ? 4 : 22;
+            speed += (target - speed) * Math.min(1, delta / 900);
             const loopWidth = track._phobosLoopWidth || 0;
             const loop = track.firstElementChild;
             const vertical = currentPrefs.writingMode.startsWith('vertical-');
-            const clientLength = vertical ? track.clientHeight : track.clientWidth;
-            if (loopWidth > 0 && loopWidth <= clientLength) {
-                if (loop) loop.style.transform = 'translate3d(0,0,0)';
-                offset = 0;
-            } else if (loopWidth > 0 && speed > 0.05 && delta > 0) {
+            if (loopWidth > (track._phobosTrackLength || 0) && speed > 0.05 && delta > 0) {
                 offset = (offset + speed * delta / 1000) % loopWidth;
                 if (loop) loop.style.transform = vertical
                     ? 'translate3d(0,' + String(-offset) + 'px,0)'
                     : 'translate3d(' + String(-offset) + 'px,0,0)';
+            } else if (loopWidth <= (track._phobosTrackLength || 0)) {
+                offset = 0;
+                if (loop) loop.style.transform = 'translate3d(0,0,0)';
+                return;
             }
-            requestFrame(step);
+            wake();
         };
-        requestFrame(step);
+        if (typeof IntersectionObserver === 'function') {
+            track._phobosTickerIntersectionObserver = new IntersectionObserver(entries => {
+                inViewport = entries.some(entry => entry.isIntersecting);
+                if (!inViewport) speed = 0;
+                wake();
+            });
+            track._phobosTickerIntersectionObserver.observe(track);
+        }
+        document.addEventListener('visibilitychange', wake);
+        reducedMotion?.addEventListener?.('change', wake);
+        measure();
     }
 
     function renderTickerItems(track, itemNodes) {
@@ -1858,6 +1881,7 @@ const USERSCRIPT_SOURCE = `// ==UserScript==
         document.body?.classList.toggle('phobos-tickers-active', Boolean(prefs.showJamTicker || prefs.showFeedTicker));
         document.getElementById('phobos-top-jams-rss')?.toggleAttribute('hidden', !prefs.showJamTicker);
         document.getElementById('phobos-bottom-rss-ticker')?.toggleAttribute('hidden', !prefs.showFeedTicker);
+        document.querySelectorAll('.phobos-ticker-track').forEach(track => track._phobosWakeTicker?.());
         syncTickerReservedSpace();
         document.querySelectorAll('.phobos-ticker-track').forEach(track => track._phobosMeasureTicker?.());
         if (root.style && typeof root.style.setProperty === 'function') {
@@ -2107,7 +2131,7 @@ const USERSCRIPT_SOURCE = `// ==UserScript==
         }
         if (typeof document.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
             document.dispatchEvent(new CustomEvent('phobos:dom-enhanced', {
-                detail: {version: '0.3.7', path: location.pathname || '/', count: targets.length}
+                detail: {version: '0.3.8', path: location.pathname || '/', count: targets.length}
             }));
         }
         runCollectionsTopDown();
@@ -2565,7 +2589,7 @@ const USERSCRIPT_SOURCE = `// ==UserScript==
         else if (globalThis.GM && typeof GM.registerMenuCommand === 'function') GM.registerMenuCommand(label, callback);
     }
 
-    logPhobos('Booting Phobos v0.3.7 on ' + (location.pathname || '/'));
+    logPhobos('Booting Phobos v0.3.8 on ' + (location.pathname || '/'));
     applyUiPrefs(currentPrefs);
     const syncNativeScheme = () => {
         const root = document.documentElement;
@@ -2643,7 +2667,7 @@ from typing import Callable
 from urllib.parse import urlsplit
 
 
-VERSION = "0.3.7"
+VERSION = "0.3.8"
 API_VERSION = 1
 HOST = "127.0.0.1"
 DEFAULT_PORT = 47615
