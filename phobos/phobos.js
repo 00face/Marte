@@ -2,7 +2,7 @@
 // ==UserScript==
 // @name         🌘 Phobos - itch.io Desktop Companion
 // @namespace    https://itch.io/
-// @version      0.3.6
+// @version      0.3.7
 // @downloadURL  https://raw.githubusercontent.com/00face/Marte/main/phobos/phobos.js
 // @updateURL    https://raw.githubusercontent.com/00face/Marte/main/phobos/phobos.js
 // @author       Armando Cornaglia
@@ -30,7 +30,7 @@
 const USERSCRIPT_SOURCE = `// ==UserScript==
 // @name         🌘 Phobos - itch.io Desktop Companion
 // @namespace    https://itch.io/
-// @version      0.3.6
+// @version      0.3.7
 // @downloadURL  https://raw.githubusercontent.com/00face/Marte/main/phobos/phobos.js
 // @updateURL    https://raw.githubusercontent.com/00face/Marte/main/phobos/phobos.js
 // @author       Armando Cornaglia
@@ -1432,8 +1432,8 @@ const USERSCRIPT_SOURCE = `// ==UserScript==
             const isJams = track.closest('#phobos-top-jams-rss');
             const visible = isJams ? currentPrefs.showJamTicker : currentPrefs.showFeedTicker;
             const paused = !visible || currentPrefs.tickerPaused || document.hidden || track.closest('[hidden]') || reducedMotion?.matches;
-            const target = paused ? 0 : hovering ? 4 : 22;
-            speed = paused ? 0 : speed + (target - speed) * Math.min(1, delta / 900);
+            const target = paused ? 0 : hovering ? 8 : 44;
+            speed = paused ? 0 : speed + (target - speed) * Math.min(1, delta / 500);
             const loopWidth = track._phobosLoopWidth || 0;
             const loop = track.firstElementChild;
             const vertical = currentPrefs.writingMode.startsWith('vertical-');
@@ -2107,7 +2107,7 @@ const USERSCRIPT_SOURCE = `// ==UserScript==
         }
         if (typeof document.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
             document.dispatchEvent(new CustomEvent('phobos:dom-enhanced', {
-                detail: {version: '0.3.6', path: location.pathname || '/', count: targets.length}
+                detail: {version: '0.3.7', path: location.pathname || '/', count: targets.length}
             }));
         }
         runCollectionsTopDown();
@@ -2565,7 +2565,7 @@ const USERSCRIPT_SOURCE = `// ==UserScript==
         else if (globalThis.GM && typeof GM.registerMenuCommand === 'function') GM.registerMenuCommand(label, callback);
     }
 
-    logPhobos('Booting Phobos v0.3.6 on ' + (location.pathname || '/'));
+    logPhobos('Booting Phobos v0.3.7 on ' + (location.pathname || '/'));
     applyUiPrefs(currentPrefs);
     const syncNativeScheme = () => {
         const root = document.documentElement;
@@ -2643,7 +2643,7 @@ from typing import Callable
 from urllib.parse import urlsplit
 
 
-VERSION = "0.3.6"
+VERSION = "0.3.7"
 API_VERSION = 1
 HOST = "127.0.0.1"
 DEFAULT_PORT = 47615
